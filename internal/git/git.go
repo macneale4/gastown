@@ -1835,8 +1835,9 @@ func InitSparseCheckout(repoPath string, paths []string) error {
 // SubmoduleChanges detects submodule pointer changes between two refs.
 // Returns nil if no submodules changed or if the repo has no submodules.
 func (g *Git) SubmoduleChanges(base, head string) ([]SubmoduleChange, error) {
-	// git diff --raw shows mode 160000 for gitlink (submodule) entries
-	out, err := g.run("diff", "--raw", base, head)
+	// git diff --raw shows mode 160000 for gitlink (submodule) entries.
+	// --no-abbrev ensures full 40-char SHAs so PushSubmoduleCommit can slice safely.
+	out, err := g.run("diff", "--raw", "--no-abbrev", base, head)
 	if err != nil {
 		return nil, fmt.Errorf("diffing for submodule changes: %w", err)
 	}
@@ -1967,7 +1968,11 @@ func (g *Git) PushSubmoduleCommit(submodulePath, sha, remote string) error {
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("pushing submodule %s commit %s: %s", submodulePath, sha[:8], strings.TrimSpace(stderr.String()))
+		abbrev := sha
+		if len(abbrev) > 8 {
+			abbrev = abbrev[:8]
+		}
+		return fmt.Errorf("pushing submodule %s commit %s: %s", submodulePath, abbrev, strings.TrimSpace(stderr.String()))
 	}
 	return nil
 }
