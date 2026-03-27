@@ -3,8 +3,10 @@ package daemon
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/steveyegge/gastown/internal/beads"
 	"github.com/steveyegge/gastown/internal/config"
 	"github.com/steveyegge/gastown/internal/dog"
 	"github.com/steveyegge/gastown/internal/mail"
@@ -106,6 +108,11 @@ func (d *Daemon) cleanupStuckDogs(mgr *dog.Manager, sm *dog.SessionManager) {
 		d.logger.Printf("Handler: dog %s is working but session is dead, clearing work", dg.Name)
 		if err := mgr.ClearWork(dg.Name); err != nil {
 			d.logger.Printf("Handler: failed to clear work for dog %s: %v", dg.Name, err)
+		} else {
+			// Close dispatch wisp if this was a plugin task
+			if err := d.closeDispatchWisp(dg.Work); err != nil {
+				d.logger.Printf("Handler: warning - failed to close dispatch wisp for dog %s: %v", dg.Name, err)
+			}
 		}
 	}
 }
@@ -139,6 +146,11 @@ func (d *Daemon) detectStaleWorkingDogs(mgr *dog.Manager, sm *dog.SessionManager
 		if err := mgr.ClearWork(dg.Name); err != nil {
 			d.logger.Printf("Handler: failed to clear work for stale dog %s: %v", dg.Name, err)
 			continue
+		}
+
+		// Close dispatch wisp if this was a plugin task
+		if err := d.closeDispatchWisp(dg.Work); err != nil {
+			d.logger.Printf("Handler: warning - failed to close dispatch wisp for stale dog %s: %v", dg.Name, err)
 		}
 
 		// Kill the tmux session — it's not doing anything useful.
@@ -301,6 +313,42 @@ func (d *Daemon) dispatchPlugins(mgr *dog.Manager, sm *dog.SessionManager, rigsC
 
 		d.logger.Printf("Handler: dispatched plugin %s to dog %s", p.Name, idleDog.Name)
 	}
+}
+
+// closeDispatchWisp closes the dispatch wisp created for a plugin task.
+// The work format is "plugin:<name>", and the wisp is created with subject "Plugin: <name>".
+func (d *Daemon) closeDispatchWisp(workDesc string) error {
+	// Only process plugin work
+	if !strings.HasPrefix(workDesc, "plugin:") {
+		return nil
+	}
+
+	pluginName := strings.TrimPrefix(workDesc, "plugin:")
+	b := beads.New(d.config.TownRoot)
+
+	// Search for open dispatch wisps with this plugin name
+	subject := fmt.Sprintf("Plugin: %s", pluginName)
+	wisps, err := b.Search(beads.SearchOptions{
+		Query:  subject,
+		Status: "open",
+		Limit:  10, // Limit to prevent huge result sets
+	})
+	if err != nil {
+		return fmt.Errorf("searching for dispatch wisps: %w", err)
+	}
+
+	// Close any found wisps
+	for _, wisp := range wisps {
+		// Only close if the subject exactly matches (to avoid false positives)
+		if wisp.Title == subject {
+			if err := b.CloseWithReason("Dog work cleared by daemon cleanup", wisp.ID); err != nil {
+				return fmt.Errorf("closing wisp %s: %w", wisp.ID, err)
+			}
+			d.logger.Printf("Handler: closed dispatch wisp %s for plugin %s", wisp.ID, pluginName)
+		}
+	}
+
+	return nil
 }
 
 // loadRigsConfig loads the rigs configuration from mayor/rigs.json.

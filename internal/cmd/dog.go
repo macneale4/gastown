@@ -694,15 +694,24 @@ func runDogDone(cmd *cobra.Command, args []string) error {
 	t := tmux.NewTmux()
 	_ = t.SetRemainOnExit(sessionID, false)
 	fmt.Printf("  Session %s will terminate in 3s\n", sessionID)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	killCmd := exec.CommandContext(ctx, "bash", "-c",
-		fmt.Sprintf("sleep 3 && tmux kill-session -t '%s' 2>/dev/null", sessionID))
-	util.SetProcessGroup(killCmd)
-	if err := killCmd.Start(); err != nil {
-		// Non-fatal: session may not be tmux-based (e.g., manual testing).
-		fmt.Fprintf(os.Stderr, "warning: failed to schedule session termination: %v\n", err)
-	}
+
+	// Schedule session termination in a background goroutine with its own context.
+	// This ensures the cleanup process completes even after this function returns,
+	// preventing the context from being prematurely cancelled by the defer.
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		killCmd := exec.CommandContext(ctx, "bash", "-c",
+			fmt.Sprintf("sleep 3 && tmux kill-session -t '%s' 2>/dev/null", sessionID))
+		util.SetProcessGroup(killCmd)
+		if err := killCmd.Start(); err != nil {
+			// Non-fatal: session may not be tmux-based (e.g., manual testing).
+			fmt.Fprintf(os.Stderr, "warning: failed to schedule session termination: %v\n", err)
+			return
+		}
+		// Wait for the command to complete or timeout
+		_ = killCmd.Wait()
+	}()
 
 	return nil
 }
